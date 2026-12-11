@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,7 +8,7 @@ struct ClipsView: View {
     @State private var filter: Filter = .all
 
     enum Filter: String, CaseIterable, Identifiable {
-        case all = "All", clips = "Clips", shots = "Screenshots"
+        case all = "All", clips = "Clips", shots = "Screenshots", pinned = "Pinned"
         var id: String { rawValue }
     }
 
@@ -36,6 +37,7 @@ struct ClipsView: View {
         case .all: model.library.items
         case .clips: model.library.items.filter { $0.kind == .video }
         case .shots: model.library.items.filter { $0.kind == .image }
+        case .pinned: model.library.items.filter { model.library.isPinned($0) }
         }
     }
 
@@ -48,8 +50,14 @@ struct ClipsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 280)
+                .frame(width: 340)
                 Spacer()
+                if model.library.compacting != nil {
+                    Label("Shrinking a clip…", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(DB.mint)
+                        .transition(.opacity)
+                }
                 Text("\(model.library.items.count) items · \(ByteCountFormatter.string(fromByteCount: model.library.totalSize, countStyle: .file))")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -62,8 +70,9 @@ struct ClipsView: View {
                     Image(systemName: "film.stack")
                         .font(.system(size: 44, weight: .light))
                         .foregroundStyle(LinearGradient(colors: [DB.pink, DB.violet], startPoint: .top, endPoint: .bottom))
-                    Text("Nothing here yet").font(.system(size: 16, weight: .semibold, design: .rounded))
-                    Text("⌥⇧S screenshot  ·  ⌥⇧R record  ·  ⌥⇧X save the last \(model.settings.replaySeconds)s")
+                    Text(filter == .pinned ? "Nothing pinned yet" : "Nothing here yet").font(.system(size: 16, weight: .semibold, design: .rounded))
+                    Text(filter == .pinned ? "Right-click a clip and choose Pin to keep it at the top"
+                                           : "⌥⇧S screenshot  ·  ⌥⇧R record  ·  ⌥⇧X save the last \(model.settings.replaySeconds)s")
                         .font(.system(size: 12, design: .rounded)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,6 +88,7 @@ struct ClipsView: View {
                 .scrollIndicators(.never)
             }
         }
+        .animation(DB.snappy, value: model.library.compacting)
     }
 }
 
@@ -170,6 +180,8 @@ private struct ClipTile: View {
     let item: ClipItem
     @State private var thumb: NSImage?
     @State private var hover = false
+    private var pinned: Bool { model.library.isPinned(item) }
+    private var shrinking: Bool { model.library.compacting == item.url }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -210,9 +222,20 @@ private struct ClipTile: View {
                     .background(Circle().fill(.black.opacity(0.45)))
                     .padding(7)
             }
+            .overlay(alignment: .topTrailing) {
+                if pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(DB.amber)
+                        .padding(6)
+                        .background(Circle().fill(.black.opacity(0.55)))
+                        .padding(7)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).font(.system(size: 11.5, weight: .semibold, design: .rounded)).lineLimit(1)
-                Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
+                Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(shrinking ? "shrinking…" : ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
                     .font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(.secondary).lineLimit(1)
             }
             .padding(.horizontal, 4)
@@ -226,6 +249,14 @@ private struct ClipTile: View {
         .onHover { h in withAnimation(DB.snappy) { hover = h } }
         .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
         .contextMenu {
+            Button(pinned ? "Unpin" : "Pin to top", systemImage: pinned ? "pin.slash" : "pin") {
+                withAnimation(DB.spring) { model.library.togglePin(item) }
+            }
+            Button("Download", systemImage: "arrow.down.circle") {
+                model.showToast(Toast(symbol: "arrow.down.circle", title: "Downloading…", subtitle: item.name, tint: DB.accent), seconds: 1.5)
+                Task { await ClipDownload.run(model, item) }
+            }
+            Divider()
             Button("Open", systemImage: "arrow.up.forward.app") { NSWorkspace.shared.open(item.url) }
             Button("Copy", systemImage: "doc.on.doc") { ClipLibrary.copyToPasteboard(item.url) }
             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
@@ -262,6 +293,7 @@ private struct ImageViewer: View {
                 }
             }
             VStack(spacing: 6) {
+                ActionRow(symbol: "arrow.down.circle", title: "Download") { Task { await ClipDownload.run(model, item) } }
                 ActionRow(symbol: "doc.on.doc", title: "Copy image") {
                     ClipLibrary.copyToPasteboard(item.url)
                     model.showToast(Toast(symbol: "doc.on.doc.fill", title: "Copied", tint: DB.accent), seconds: 1.5)
@@ -293,17 +325,79 @@ private struct ImageViewer: View {
 struct EditorHeader: View {
     let model: AppModel
     let item: ClipItem
+    @State private var renaming = false
+    @State private var draft = ""
+    @FocusState private var nameFocused: Bool
+
     var body: some View {
+        let pinned = model.library.isPinned(item)
         HStack(spacing: 10) {
             BubbleButton(symbol: "chevron.left", help: "Back (Esc)", size: 32) {
                 withAnimation(DB.spring) { model.editingClip = nil }
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(.system(size: 15, weight: .bold, design: .rounded)).lineLimit(1)
+                if renaming {
+                    TextField("Name", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .focused($nameFocused)
+                        .onSubmit(commitRename)
+                        .onExitCommand { renaming = false }
+                } else {
+                    Text(item.name).font(.system(size: 15, weight: .bold, design: .rounded)).lineLimit(1)
+                        .onTapGesture(count: 2, perform: beginRename)
+                }
                 Text("\(item.date.formatted(date: .abbreviated, time: .standard)) · \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
                     .font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
             }
             Spacer()
+            BubbleButton(symbol: renaming ? "checkmark" : "pencil", help: renaming ? "Save name" : "Rename", size: 32) {
+                if renaming { commitRename() } else { beginRename() }
+            }
+            BubbleButton(symbol: pinned ? "pin.fill" : "pin", help: pinned ? "Unpin" : "Pin to top",
+                         tint: pinned ? DB.amber : .primary, size: 32) {
+                withAnimation(DB.spring) { model.library.togglePin(item) }
+            }
+        }
+    }
+
+    private func beginRename() {
+        draft = item.name
+        renaming = true
+        DispatchQueue.main.async { nameFocused = true }
+    }
+
+    private func commitRename() {
+        guard renaming else { return }
+        renaming = false
+        do {
+            let renamed = try model.library.rename(item, to: draft)
+            if renamed.url != item.url { model.editingClip = renamed }
+        } catch {
+            model.showToast(Toast(symbol: "exclamationmark.triangle.fill", title: "Couldn't rename", subtitle: error.localizedDescription, tint: DB.rec), seconds: 4)
+        }
+    }
+}
+
+/// Full-size copies in ~/Downloads: videos as H.264 MP4 (library clips may be stored as compact HEVC).
+@MainActor
+enum ClipDownload {
+    static func run(_ model: AppModel, _ item: ClipItem, range: CMTimeRange? = nil, look: ClipLook = ClipLook(), mute: Bool = false,
+                    progress: @escaping @Sendable (Double) -> Void = { _ in }) async {
+        let dest = model.library.downloadURL(for: item, ext: item.kind == .video ? "mp4" : item.url.pathExtension)
+        do {
+            if item.kind == .video {
+                try await ClipRenderer.video(source: item.url, range: range, look: look, mute: mute, to: dest, compatible: true, progress: progress)
+            } else {
+                try FileManager.default.copyItem(at: item.url, to: dest)
+            }
+            NSSound(named: "Pop")?.play()
+            model.showToast(Toast(symbol: "arrow.down.circle.fill", title: "Downloaded", subtitle: dest.lastPathComponent,
+                                  tint: DB.mint, action: .revealFile(dest)), seconds: 4)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            model.showToast(Toast(symbol: "exclamationmark.triangle.fill", title: "Download failed",
+                                  subtitle: error.localizedDescription, tint: DB.rec), seconds: 5)
         }
     }
 }

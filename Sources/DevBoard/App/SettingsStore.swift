@@ -34,6 +34,7 @@ final class SettingsStore {
     var showCursor: Bool { didSet { d.set(showCursor, forKey: K.showCursor) } }
     var hideSelfInCaptures: Bool { didSet { d.set(hideSelfInCaptures, forKey: K.hideSelf) } }
     var copyScreenshots: Bool { didSet { d.set(copyScreenshots, forKey: K.copyScreenshots) } }
+    var compactClips: Bool { didSet { d.set(compactClips, forKey: K.compactClips) } }
     var agentNotifications: Bool { didSet { d.set(agentNotifications, forKey: K.agentNotify) } }
     var agentWindowMinutes: Int { didSet { d.set(agentWindowMinutes, forKey: K.agentWindow) } }
     var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.displayID) } }
@@ -58,7 +59,7 @@ final class SettingsStore {
     private enum K {
         static let replayEnabled = "replayEnabled", replaySeconds = "replaySeconds", quality = "quality"
         static let fps = "fps", systemAudio = "systemAudio", microphone = "microphone", showCursor = "showCursor"
-        static let hideSelf = "hideSelfInCaptures", copyScreenshots = "copyScreenshots"
+        static let hideSelf = "hideSelfInCaptures", copyScreenshots = "copyScreenshots", compactClips = "compactClips"
         static let agentNotify = "agentNotifications", agentWindow = "agentWindowMinutes", displayID = "displayID"
         static let daymapURL = "daymapURL", schoolReminders = "schoolReminders", lessonReminders = "lessonReminders"
         static let rummagePath = "rummagePath", screenTint = "screenTint", screenTintStrength = "screenTintStrength"
@@ -68,7 +69,7 @@ final class SettingsStore {
         d.register(defaults: [
             K.replayEnabled: true, K.replaySeconds: 30, K.quality: ReplayQuality.p1080.rawValue, K.fps: 60,
             K.systemAudio: true, K.microphone: false, K.showCursor: true, K.hideSelf: true,
-            K.copyScreenshots: true, K.agentNotify: true, K.agentWindow: 30, K.displayID: 0,
+            K.copyScreenshots: true, K.compactClips: true, K.agentNotify: true, K.agentWindow: 30, K.displayID: 0,
             K.daymapURL: "https://thegapshs.eq.daymap.net", K.schoolReminders: true, K.lessonReminders: true,
             K.rummagePath: "~/code/rummage", K.screenTint: ScreenTint.off.rawValue, K.screenTintStrength: 0.6,
         ])
@@ -81,6 +82,7 @@ final class SettingsStore {
         showCursor = d.bool(forKey: K.showCursor)
         hideSelfInCaptures = d.bool(forKey: K.hideSelf)
         copyScreenshots = d.bool(forKey: K.copyScreenshots)
+        compactClips = d.bool(forKey: K.compactClips)
         agentNotifications = d.bool(forKey: K.agentNotify)
         agentWindowMinutes = d.integer(forKey: K.agentWindow)
         displayID = UInt32(d.integer(forKey: K.displayID))

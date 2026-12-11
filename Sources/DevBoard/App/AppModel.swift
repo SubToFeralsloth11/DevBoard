@@ -37,6 +37,7 @@ enum IslandMode: Equatable {
 
 enum ToastAction: Equatable {
     case openClip(URL)
+    case revealFile(URL)
     case openAgent(String)
     case openPrivacySettings
     case openSettings
@@ -117,6 +118,8 @@ final class AppModel {
         daymap = DayMapService(settings: settings)
         fileSearch = FileSearch(settings: settings)
         screenFilter = ScreenFilter(settings: settings)
+        let s = settings
+        library.autoCompact = { s.compactClips }
         daymap.onToast = { [weak self] toast in
             NSSound(named: "Purr")?.play()
             self?.showToast(toast, seconds: 6)
@@ -204,6 +207,8 @@ final class AppModel {
             openBoard(.settings)
         case .openSchool:
             openBoard(.school)
+        case .revealFile(let url):
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         case .openSchoolTask(let id):
             focusedTaskID = id
             openBoard(.school)

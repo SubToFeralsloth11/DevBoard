@@ -18,9 +18,9 @@ A small liquid-glass island that sits in the middle of your Mac's menu bar, leve
 | School | Your classes for today (or the next school day) and this year's DayMap tasks. Upcoming work comes first (due today, next 7 days, next 2 weeks, later), or switch to **By subject**. Overdue and handed-in tasks are folded at the bottom. Click a task to open it in DayMap inside DevBoard. |
 | Files | The shelf (drop zone, drag out, double-click to open) and plain-English search through [Rummage](../rummage) ("that receipt from October", "pdfs from last week"). Shows Rummage's filters, snippets and thumbnails. ↑↓ and ⏎ work; results can be dragged out or onto the shelf, and **Open in Rummage** shows the full results page. |
 | Monitor | CPU, memory, memory pressure, swap and network graphs. Memory use is grouped by app (Chrome helpers count as Chrome), processes paused by ram-guard are flagged, and you can quit an app in two clicks. |
-| Clips | Your screenshots and clips. The editor trims with the native QuickTime trimmer and has 11 filter presets, exposure/contrast/saturation/warmth sliders, mute, export, GIF export, copy, share and drag-out. |
+| Clips | Your screenshots and clips. Pin a clip (right-click, or the pin in the editor) to keep it at the top and under the **Pinned** filter; rename it from the pencil in the editor. The editor trims with the native QuickTime trimmer and has 11 filter presets, exposure/contrast/saturation/warmth sliders, mute, **Download** (a full-size MP4 in ~/Downloads, with your edits), GIF export, copy, share and drag-out. |
 | Activity | A report for each day (arrows step back through earlier days): screen time per app and by hour, how many keys and mouse buttons you pressed and which ones, your most-used ⌘/⌃ shortcuts, and a line on a map of where your Mac travelled. |
-| Settings | DayMap address and reminders, Rummage folder, screen filter (warm / cool and strength), replay length, quality, frame rate, display, audio, microphone, cursor, agent window, open at login. |
+| Settings | DayMap address and reminders, Rummage folder, screen filter (warm / cool and strength), replay length, quality, frame rate, display, audio, microphone, cursor, compact clip storage, agent window, open at login. |
 
 ## Activity
 
@@ -98,4 +98,4 @@ open /Applications/DevBoard.app
 
 On first launch macOS asks for **Screen Recording** permission. Turn it on for DevBoard in System Settings → Privacy & Security, then relaunch. The build script signs with a local self-signed identity called "DevBoard Local Signing", if one exists in your keychain, so the permission survives rebuilds.
 
-Files are saved to `~/Movies/DevBoard/{Clips,Screenshots}`.
+Files are saved to `~/Movies/DevBoard/{Clips,Screenshots}`. With **Store clips compactly** on (the default), saved clips are re-encoded as HEVC in the background, which makes them about 40–70% smaller. They still play in DevBoard; **Download** makes a full-size H.264 copy that plays everywhere.

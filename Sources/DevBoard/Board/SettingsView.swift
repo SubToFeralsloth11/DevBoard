@@ -32,6 +32,8 @@ struct SettingsView: View {
                         Toggle("Show cursor", isOn: $s.showCursor)
                         Toggle("Hide DevBoard from captures", isOn: $s.hideSelfInCaptures)
                         note("The replay buffer is hardware-encoded straight to short files on disk, so it uses very little memory. Older footage is deleted as it ages out.")
+                        Toggle("Store clips compactly", isOn: $s.compactClips)
+                        note("Saved clips are re-encoded in the background to roughly half their size and still play here. Download gives a full-size MP4 that works everywhere.")
                     }
                     group("Screenshots", "camera.viewfinder") {
                         Toggle("Copy screenshots to the clipboard", isOn: $s.copyScreenshots)
@@ -57,6 +59,7 @@ struct SettingsView: View {
         .onChange(of: s.microphone) { _, _ in Task { await model.capture.syncStream() } }
         .onChange(of: s.showCursor) { _, _ in Task { await model.capture.syncStream() } }
         .onChange(of: s.hideSelfInCaptures) { _, _ in Task { await model.capture.syncStream() } }
+        .onChange(of: s.compactClips) { _, on in if on { model.library.compactExisting() } }
         .onChange(of: s.agentWindowMinutes) { _, v in model.agents.windowMinutes = v }
         .task { await loadDisplays() }
     }

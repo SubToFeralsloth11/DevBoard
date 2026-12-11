@@ -195,8 +195,11 @@ struct ClipEditor: View {
                 .transition(.scale.combined(with: .opacity))
             } else {
                 VStack(spacing: 6) {
-                    PrimaryButton(title: needsRender ? "Export edited clip" : "Save copy", symbol: "square.and.arrow.down.fill") {
-                        Task { await export(gif: false) }
+                    PrimaryButton(title: needsRender ? "Download edited clip" : "Download", symbol: "arrow.down.circle.fill") {
+                        Task { await download() }
+                    }
+                    if needsRender {
+                        ActionRow(symbol: "square.and.arrow.down", title: "Save edit to Clips") { Task { await export(gif: false) } }
                     }
                     HStack(spacing: 6) {
                         ActionRow(symbol: "photo.on.rectangle", title: "GIF") { Task { await export(gif: true) } }
@@ -223,6 +226,16 @@ struct ClipEditor: View {
     }
 
     private var needsRender: Bool { !look.isIdentity || muted || trim != nil }
+
+    private func download() async {
+        player.pause()
+        exporting = "Downloading…"
+        progress = 0
+        defer { exporting = nil }
+        await ClipDownload.run(model, item, range: trim, look: look, mute: muted) { p in
+            Task { @MainActor in progress = p }
+        }
+    }
 
     private var trimLabel: String {
         guard let trim else { return duration > 0 ? Fmt.clock(duration) : "" }
@@ -322,7 +335,8 @@ struct ClipEditor: View {
 
 /// Offline rendering for the editor. Streams frames; never holds the whole clip in memory.
 enum ClipRenderer {
-    static func video(source: URL, range: CMTimeRange?, look: ClipLook, mute: Bool, to out: URL,
+    /// `compatible` always re-encodes to H.264, the format every app and site plays (library clips may be HEVC).
+    static func video(source: URL, range: CMTimeRange?, look: ClipLook, mute: Bool, to out: URL, compatible: Bool = false,
                       progress: @escaping @Sendable (Double) -> Void) async throws {
         let asset = AVURLAsset(url: source)
         let full = CMTimeRange(start: .zero, duration: try await asset.load(.duration))
@@ -333,7 +347,7 @@ enum ClipRenderer {
             let tr = CMTimeRangeGetIntersection(span, otherRange: try await track.load(.timeRange))
             if tr.duration > .zero { try t?.insertTimeRange(tr, of: track, at: CMTimeSubtract(tr.start, span.start)) }
         }
-        let preset = look.isIdentity ? AVAssetExportPresetPassthrough : AVAssetExportPresetHighestQuality
+        let preset = look.isIdentity && !compatible ? AVAssetExportPresetPassthrough : AVAssetExportPresetHighestQuality
         guard let session = AVAssetExportSession(asset: comp, presetName: preset) else {
             throw NSError(domain: "DevBoard", code: 10, userInfo: [NSLocalizedDescriptionKey: "Export unavailable"])
         }

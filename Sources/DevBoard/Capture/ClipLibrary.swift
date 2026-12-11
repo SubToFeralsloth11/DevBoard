@@ -24,22 +24,39 @@ struct ClipItem: Identifiable, Hashable {
 }
 
 /// Files under ~/Movies/DevBoard. Thumbnails are small, generated on demand and kept in a bounded cache.
+/// Saved videos are shrunk in the background (see `ClipCompactor`); pins live in UserDefaults.
 @MainActor @Observable
 final class ClipLibrary {
     let root: URL
     let clipsDir: URL
     let shotsDir: URL
     private(set) var items: [ClipItem] = []
+    private(set) var pinned: Set<String>
+    /// The clip being shrunk right now.
+    private(set) var compacting: URL?
+    /// Whether saved clips should be shrunk (a setting).
+    @ObservationIgnored var autoCompact: () -> Bool = { true }
 
     @ObservationIgnored private let thumbs = NSCache<NSURL, NSImage>()
     @ObservationIgnored private var durations: [URL: Double] = [:]
+    @ObservationIgnored private var compactQueue: [URL] = []
+    @ObservationIgnored private var compactTask: Task<Void, Never>?
+    @ObservationIgnored private var compactChecked: Set<URL> = []
+    private static let pinsKey = "pinnedClips"
 
     init() {
-        root = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("DevBoard")
+        let fm = FileManager.default
+        root = fm.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("DevBoard")
         clipsDir = root.appendingPathComponent("Clips")
         shotsDir = root.appendingPathComponent("Screenshots")
+        pinned = Set(UserDefaults.standard.stringArray(forKey: Self.pinsKey) ?? [])
         for dir in [clipsDir, shotsDir] {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        // Leftovers from a compaction cut short by quitting.
+        for f in (try? fm.contentsOfDirectory(at: clipsDir, includingPropertiesForKeys: nil)) ?? []
+        where f.lastPathComponent.hasPrefix(ClipCompactor.tempPrefix) {
+            try? fm.removeItem(at: f)
         }
         thumbs.countLimit = 150
         thumbs.totalCostLimit = 24 * 1024 * 1024
@@ -54,18 +71,130 @@ final class ClipLibrary {
             found += urls.filter { ["mp4", "mov", "m4v", "png", "jpg", "jpeg", "heic", "gif"].contains($0.pathExtension.lowercased()) }
                 .map(ClipItem.init(url:))
         }
-        items = found.sorted { $0.date > $1.date }
+        items = sorted(found)
+        for item in found where item.kind == .video && !compactChecked.contains(item.url) && compacting != item.url {
+            compactLater(item.url)
+        }
     }
 
     func add(_ url: URL) {
-        items.removeAll { $0.url == url }
-        items.insert(ClipItem(url: url), at: 0)
+        let item = ClipItem(url: url)
+        items = sorted(items.filter { $0.url != url } + [item])
+        if item.kind == .video {
+            compactChecked.remove(url)
+            compactLater(url)
+        }
     }
 
     func trash(_ item: ClipItem) {
         try? FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
         items.removeAll { $0.url == item.url }
         thumbs.removeObject(forKey: item.url as NSURL)
+        compactQueue.removeAll { $0 == item.url }
+        if pinned.remove(pinKey(item.url)) != nil { savePins() }
+    }
+
+    // MARK: Pins
+
+    func isPinned(_ item: ClipItem) -> Bool { pinned.contains(pinKey(item.url)) }
+
+    func togglePin(_ item: ClipItem) {
+        let key = pinKey(item.url)
+        if pinned.remove(key) == nil { pinned.insert(key) }
+        savePins()
+        items = sorted(items)
+    }
+
+    private func pinKey(_ url: URL) -> String { url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent }
+    private func savePins() { UserDefaults.standard.set(pinned.sorted(), forKey: Self.pinsKey) }
+
+    /// Pinned first, then newest first.
+    private func sorted(_ list: [ClipItem]) -> [ClipItem] {
+        list.sorted { a, b in
+            let pa = isPinned(a), pb = isPinned(b)
+            return pa != pb ? pa : a.date > b.date
+        }
+    }
+
+    // MARK: Rename
+
+    /// Renames the file in place (extension kept) and returns the renamed item.
+    func rename(_ item: ClipItem, to name: String) throws -> ClipItem {
+        let clean = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.hasPrefix("."), clean != item.name else { return item }
+        guard compacting != item.url else {
+            throw NSError(domain: "DevBoard", code: 20, userInfo: [NSLocalizedDescriptionKey: "Still shrinking this clip, try again in a moment"])
+        }
+        let dest = item.url.deletingLastPathComponent().appendingPathComponent(clean).appendingPathExtension(item.url.pathExtension)
+        let caseOnly = dest.path.lowercased() == item.url.path.lowercased()
+        if !caseOnly, FileManager.default.fileExists(atPath: dest.path) {
+            throw NSError(domain: "DevBoard", code: 21, userInfo: [NSLocalizedDescriptionKey: "There's already a file called \(clean)"])
+        }
+        try FileManager.default.moveItem(at: item.url, to: dest)
+
+        if pinned.remove(pinKey(item.url)) != nil {
+            pinned.insert(pinKey(dest))
+            savePins()
+        }
+        if let t = thumbs.object(forKey: item.url as NSURL) {
+            thumbs.removeObject(forKey: item.url as NSURL)
+            thumbs.setObject(t, forKey: dest as NSURL)
+        }
+        durations[dest] = durations.removeValue(forKey: item.url)
+        compactQueue = compactQueue.map { $0 == item.url ? dest : $0 }
+        if compactChecked.remove(item.url) != nil { compactChecked.insert(dest) }
+        let renamed = ClipItem(url: dest)
+        items = sorted(items.filter { $0.url != item.url } + [renamed])
+        return renamed
+    }
+
+    // MARK: Compact storage
+
+    /// Re-checks every video, e.g. after compaction is switched on.
+    func compactExisting() {
+        compactChecked.removeAll()
+        for item in items where item.kind == .video && compacting != item.url { compactLater(item.url) }
+    }
+
+    /// One clip at a time, in the background, at utility priority.
+    private func compactLater(_ url: URL) {
+        guard autoCompact(), !compactQueue.contains(url) else { return }
+        compactQueue.append(url)
+        guard compactTask == nil else { return }
+        compactTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))   // let launch or the save that queued it settle
+            while let self, let url = self.nextCompaction() {
+                self.compacting = url
+                let shrunk = await ClipCompactor.compact(url)
+                self.compacting = nil
+                self.compactChecked.insert(url)
+                if shrunk, let i = self.items.firstIndex(where: { $0.url == url }) {
+                    self.items[i] = ClipItem(url: url)
+                }
+            }
+            self?.compactTask = nil
+        }
+    }
+
+    private func nextCompaction() -> URL? {
+        guard autoCompact() else {
+            compactQueue.removeAll()
+            return nil
+        }
+        return compactQueue.isEmpty ? nil : compactQueue.removeFirst()
+    }
+
+    /// A free name in ~/Downloads.
+    func downloadURL(for item: ClipItem, ext: String) -> URL {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        var url = dir.appendingPathComponent(item.name).appendingPathExtension(ext)
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(item.name) \(n)").appendingPathExtension(ext)
+            n += 1
+        }
+        return url
     }
 
     func newURL(prefix: String, ext: String, screenshot: Bool = false) -> URL {
