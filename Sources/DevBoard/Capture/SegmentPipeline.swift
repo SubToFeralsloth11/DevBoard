@@ -55,12 +55,17 @@ final class SegmentPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private var holds = 0
     private var doomed: [Segment] = []     // reset while an export was reading them
     private var counter = 0
+    private var writeFailing = false
 
     /// Called (on `queue`) when a stream stops on its own; identifies which stream.
     var onStop: ((ObjectIdentifier, Error?) -> Void)?
+    /// Called (on `queue`) once each time segment files stop being writable.
+    var onWriteFailed: ((String) -> Void)?
 
     override init() {
-        dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        // Not ~/Library/Caches: macOS purges that when the disk runs low, which silently broke
+        // every recording and replay because no segment file could be created.
+        dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DevBoard/replay", isDirectory: true)
         super.init()
         try? FileManager.default.removeItem(at: dir)
@@ -258,7 +263,10 @@ final class SegmentPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private func makeWriter(at pts: CMTime, settings s: EncoderSettings) -> Writer? {
         counter += 1
         let url = dir.appendingPathComponent(String(format: "seg-%06d.mp4", counter))
-        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return nil }
+        // Recreate the folder if something deleted it while we were running.
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let writer: AVAssetWriter
+        do { writer = try AVAssetWriter(outputURL: url, fileType: .mp4) } catch { return writeFailed(error.localizedDescription) }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: s.width,
@@ -272,7 +280,7 @@ final class SegmentPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             ],
         ])
         video.expectsMediaDataInRealTime = true
-        guard writer.canAdd(video) else { return nil }
+        guard writer.canAdd(video) else { return writeFailed("The encoder rejected the video settings") }
         writer.add(video)
 
         func audioInput(channels: Int) -> AVAssetWriterInput? {
@@ -290,9 +298,18 @@ final class SegmentPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         let audio = s.systemAudio ? audioInput(channels: 2) : nil
         let mic = s.microphone ? audioInput(channels: 1) : nil
 
-        guard writer.startWriting() else { return nil }
+        guard writer.startWriting() else { return writeFailed(writer.error?.localizedDescription ?? "The encoder didn't start") }
+        writeFailing = false
         writer.startSession(atSourceTime: pts)
         return Writer(url: url, writer: writer, video: video, audio: audio, mic: mic, start: pts, last: pts)
+    }
+
+    private func writeFailed(_ reason: String) -> Writer? {
+        if !writeFailing {
+            writeFailing = true
+            onWriteFailed?(reason)
+        }
+        return nil
     }
 
     private func finish(_ w: Writer, at end: CMTime) {

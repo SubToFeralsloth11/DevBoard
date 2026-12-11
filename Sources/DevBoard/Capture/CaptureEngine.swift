@@ -42,6 +42,12 @@ final class CaptureEngine {
         pipeline.onStop = { [weak self] source, error in
             Task { @MainActor in self?.streamStopped(source, error) }
         }
+        pipeline.onWriteFailed = { [weak self] reason in
+            Task { @MainActor in
+                self?.model.showToast(Toast(symbol: "exclamationmark.triangle.fill", title: "Can't write capture to disk",
+                                            subtitle: reason, tint: DB.rec), seconds: 6)
+            }
+        }
     }
 
     private var settings: SettingsStore { model.settings }
