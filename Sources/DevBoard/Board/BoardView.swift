@@ -23,7 +23,17 @@ struct BoardView: View {
         }
         .padding(18)
         .frame(width: BoardMetrics.size.width, height: BoardMetrics.size.height)
-        .glass(RoundedRectangle(cornerRadius: 34, style: .continuous), tint: .black.opacity(0.32))
+        .background {
+            // Soft colour wash so the board never reads as a flat black slab over dark windows.
+            ZStack {
+                LinearGradient(colors: [DB.accent.opacity(0.22), DB.violet.opacity(0.16), .clear],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [DB.violet.opacity(0.18), .clear],
+                               center: .bottomTrailing, startRadius: 0, endRadius: 520)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+        }
+        .glass(RoundedRectangle(cornerRadius: 34, style: .continuous), tint: .black.opacity(0.1))
         .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
         .scaleEffect(model.boardShown ? 1 : 0.9, anchor: .top)
         .opacity(model.boardShown ? 1 : 0)
