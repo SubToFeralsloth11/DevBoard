@@ -76,6 +76,9 @@ struct AgentSnapshot: Identifiable, Equatable, Sendable {
 @MainActor @Observable
 final class AgentScanner {
     private(set) var agents: [String: AgentSnapshot] = [:]
+    // Stored, so the island redraws when a count changes and not on every transcript line.
+    private(set) var workingCount = 0
+    private(set) var waitingCount = 0
     var windowMinutes = 30 { didSet { if windowMinutes != oldValue { worker.setWindow(windowMinutes) } } }
 
     @ObservationIgnored var onAgentFinished: ((AgentSnapshot) -> Void)?
@@ -101,7 +104,11 @@ final class AgentScanner {
             }
             if old != s { agents[s.id] = s }
         }
-        for id in removed { agents[id] = nil }
+        for id in removed where agents[id] != nil { agents[id] = nil }
+        let working = agents.values.count { $0.status.isWorking }
+        let waiting = agents.values.count { !$0.isSubagent && $0.status == .waiting }
+        if working != workingCount { workingCount = working }
+        if waiting != waitingCount { waitingCount = waiting }
         if initial { ready = true }
     }
 
@@ -113,9 +120,6 @@ final class AgentScanner {
     func children(of id: String) -> [AgentSnapshot] {
         agents.values.filter { $0.parentID == id }.sorted(by: Self.order)
     }
-
-    var workingCount: Int { agents.values.filter { $0.status.isWorking }.count }
-    var waitingCount: Int { agents.values.filter { !$0.isSubagent && $0.status == .waiting }.count }
 
     private static func order(_ a: AgentSnapshot, _ b: AgentSnapshot) -> Bool {
         if a.status.isWorking != b.status.isWorking { return a.status.isWorking }
@@ -130,6 +134,8 @@ private final class SessionState {
     var snap: AgentSnapshot
     var offset: UInt64 = 0
     var remainder = Data()
+    /// Reading started mid-file, so everything up to the next line break is a cut line.
+    var skipLine = false
     var seq = 0
     init(path: String) { snap = AgentSnapshot(id: path) }
 }
@@ -152,12 +158,13 @@ private final class TranscriptWorker: @unchecked Sendable {
     private static let maxLines = 80
     private static let fullReadLimit: UInt64 = 8 << 20
     private static let tailRead: UInt64 = 2 << 20
+    private static let chunk = 256 << 10
 
     func start(windowMinutes: Int) {
         queue.async { [self] in
             window = TimeInterval(windowMinutes * 60)
             initialScan()
-            watcher = FileWatcher(path: root, queue: queue) { [weak self] paths in self?.changed(paths) }
+            watcher = FileWatcher(path: root, latency: 1, queue: queue) { [weak self] paths in self?.changed(paths) }
         }
     }
 
@@ -236,6 +243,7 @@ private final class TranscriptWorker: @unchecked Sendable {
         }
         for s in snaps { states[s.id]?.snap = s }
         onUpdate?(snaps, [], true)
+        Memory.trim()
     }
 
     private func changed(_ paths: [String]) {
@@ -263,7 +271,8 @@ private final class TranscriptWorker: @unchecked Sendable {
         let st = states[path] ?? SessionState(path: path)
         if size < st.offset {   // rewritten from scratch
             st.offset = 0
-            st.remainder.removeAll()
+            st.remainder = Data()
+            st.skipLine = false
         }
         if isNew {
             let parent = (path as NSString).deletingLastPathComponent
@@ -275,7 +284,7 @@ private final class TranscriptWorker: @unchecked Sendable {
                 readHead(path, into: st, includeSession: true)
                 st.offset = size - Self.tailRead
                 st.snap.partial = true
-                st.remainder = Data([0])   // marker: drop the first (cut) line
+                st.skipLine = true
             }
             states[path] = st
         } else {
@@ -284,24 +293,40 @@ private final class TranscriptWorker: @unchecked Sendable {
         guard size > st.offset, let h = FileHandle(forReadingAtPath: path) else { return isNew ? st.snap : nil }
         defer { try? h.close() }
         try? h.seek(toOffset: st.offset)
-        guard let data = try? h.read(upToCount: Int(size - st.offset)), !data.isEmpty else { return nil }
-        st.offset += UInt64(data.count)
+        // Small chunks with their own pools: parsing megabytes of JSON in one go peaked at hundreds of MB.
+        var readAny = false
+        while st.offset < size, autoreleasepool(invoking: { readChunk(h, upTo: size, into: st) }) { readAny = true }
+        return readAny ? st.snap : nil
+    }
 
-        var buffer: Data
-        var dropFirst = false
-        if st.remainder == Data([0]) { buffer = data; dropFirst = true } else { buffer = st.remainder + data }
-        st.remainder.removeAll(keepingCapacity: false)
-        var lines = buffer.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-        if let last = lines.last, buffer.last != UInt8(ascii: "\n") {
-            st.remainder = Data(last)
-            lines.removeLast()
+    /// Reads and parses the next chunk, keeping an unfinished last line for later. False when nothing was read.
+    private func readChunk(_ h: FileHandle, upTo size: UInt64, into st: SessionState) -> Bool {
+        let want = Int(min(UInt64(Self.chunk), size - st.offset))
+        guard let data = try? h.read(upToCount: want), !data.isEmpty else { return false }
+        st.offset += UInt64(data.count)
+        var start = data.startIndex
+        while let end = data[start...].firstIndex(of: UInt8(ascii: "\n")) {
+            if st.skipLine {
+                st.skipLine = false
+            } else if st.remainder.isEmpty {
+                parse(data[start..<end], into: st)
+            } else {
+                st.remainder.append(data[start..<end])
+                parse(st.remainder, into: st)
+                st.remainder = Data()
+            }
+            start = data.index(after: end)
         }
-        if dropFirst, !lines.isEmpty { lines.removeFirst() }
-        for line in lines where !line.isEmpty {
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+        if !st.skipLine, start < data.endIndex { st.remainder.append(data[start...]) }
+        return true
+    }
+
+    private func parse(_ line: Data, into st: SessionState) {
+        guard !line.isEmpty else { return }
+        autoreleasepool {
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
             apply(obj, to: st)
         }
-        return st.snap
     }
 
     /// Line 1 is the title (rewritten in place). For tail-only reads, line 2 (`session`) carries cwd and parent.
@@ -476,7 +501,8 @@ private final class TranscriptWorker: @unchecked Sendable {
     }
 
     static func trim(_ s: String, _ n: Int) -> String {
-        s.count > n ? String(s.prefix(n)) + "…" : s
+        guard s.utf8.count > n, let end = s.index(s.startIndex, offsetBy: n, limitedBy: s.endIndex), end < s.endIndex else { return s }
+        return String(s[..<end]) + "…"
     }
 
     static func tailLines(_ s: String) -> String {
