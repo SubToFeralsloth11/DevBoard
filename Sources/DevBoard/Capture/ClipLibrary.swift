@@ -59,7 +59,7 @@ final class ClipLibrary {
             try? fm.removeItem(at: f)
         }
         thumbs.countLimit = 150
-        thumbs.totalCostLimit = 24 * 1024 * 1024
+        thumbs.totalCostLimit = 12 * 1024 * 1024
     }
 
     func reload() {

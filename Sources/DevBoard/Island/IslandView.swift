@@ -164,7 +164,7 @@ private struct CompactContent: View {
                     .foregroundStyle(DB.mint)
                     .help("Files on the shelf; hover to drag them out")
                 }
-                RamRing(fraction: model.monitor.sample.memFraction, pressure: model.monitor.sample.pressure)
+                RamRing(fraction: Double(model.monitor.ring.used) / 100, pressure: Double(model.monitor.ring.pressure) / 100)
             }
             .frame(minWidth: 34, alignment: .trailing)
         }

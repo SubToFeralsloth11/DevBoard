@@ -43,8 +43,16 @@ struct DayActivity: Codable {
 /// Only counts are stored (never what you typed, never the order of keys).
 @MainActor @Observable
 final class ActivityTracker: NSObject, CLLocationManagerDelegate {
-    /// Today's numbers, published every tick (2 s) so the board doesn't redraw on every key press.
+    /// Today's numbers, published every 2 s while the Activity tab is open so it doesn't redraw on every key press.
     private(set) var today: DayActivity
+    /// Set while the Activity tab is on screen.
+    @ObservationIgnored var publishing = false {
+        didSet {
+            guard publishing != oldValue else { return }
+            tickNow()
+            scheduleTicks()
+        }
+    }
     private(set) var keyboardAllowed = CGPreflightListenEventAccess()
     private(set) var locationStatus: CLAuthorizationStatus = .notDetermined
 
@@ -61,7 +69,7 @@ final class ActivityTracker: NSObject, CLLocationManagerDelegate {
 
     /// No input for this long and the time stops counting (you've walked away).
     static let idleLimit: TimeInterval = 300
-    private static let tick: TimeInterval = 2
+    private var tick: TimeInterval { publishing ? 2 : 5 }
 
     static let dir: URL = {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -94,10 +102,7 @@ final class ActivityTracker: NSObject, CLLocationManagerDelegate {
         installMouseTap()
         if keyboardAllowed { installKeyTap() }
 
-        timer = Timer.scheduledTimer(withTimeInterval: Self.tick, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tickNow() }
-        }
-        timer?.tolerance = 0.5
+        scheduleTicks()
 
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
@@ -122,6 +127,14 @@ final class ActivityTracker: NSObject, CLLocationManagerDelegate {
         location.distanceFilter = 30
         locationStatus = location.authorizationStatus
         if locationStatus == .authorized || locationStatus == .authorizedAlways { location.startUpdatingLocation() }
+    }
+
+    private func scheduleTicks() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: tick, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tickNow() }
+        }
+        timer?.tolerance = tick / 4
     }
 
     func save() {
@@ -184,7 +197,7 @@ final class ActivityTracker: NSObject, CLLocationManagerDelegate {
     private func tickNow() {
         let now = Date.now
         rollOverIfNeeded(now)
-        let elapsed = min(now.timeIntervalSince(lastTick), Self.tick * 4)
+        let elapsed = min(now.timeIntervalSince(lastTick), 8)
         lastTick = now
 
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -200,7 +213,7 @@ final class ActivityTracker: NSObject, CLLocationManagerDelegate {
             keyboardAllowed = true
             installKeyTap()
         }
-        today = live
+        if publishing { today = live }
         if now.timeIntervalSince(lastSave) > 60 { save() }
     }
 

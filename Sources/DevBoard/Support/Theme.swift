@@ -105,20 +105,75 @@ struct PulseDot: View {
 
     var body: some View {
         ZStack {
-            if active {
-                Circle()
-                    .fill(color.opacity(0.45))
-                    .frame(width: size, height: size)
-                    .phaseAnimator([false, true]) { view, phase in
-                        view.scaleEffect(phase ? 2.4 : 1).opacity(phase ? 0 : 0.9)
-                    } animation: { _ in .easeOut(duration: 1.4) }
-            }
+            if active { PulseHalo(color: color, size: size) }
             Circle()
                 .fill(color.gradient)
                 .frame(width: size, height: size)
                 .shadow(color: color.opacity(0.8), radius: active ? 4 : 0)
         }
         .frame(width: size * 2.4, height: size * 2.4)
+    }
+}
+
+/// The dot's expanding ring. Core Animation runs it outside the app at a low frame rate; a SwiftUI
+/// animation would redraw the whole island on every screen refresh for as long as an agent works.
+private struct PulseHalo: NSViewRepresentable {
+    var color: Color
+    var size: CGFloat
+
+    func makeNSView(context: Context) -> HaloView { HaloView() }
+    func updateNSView(_ view: HaloView, context: Context) {
+        view.set(color: NSColor(color).withAlphaComponent(0.45).cgColor, size: size)
+    }
+
+    final class HaloView: NSView {
+        private let ring = CALayer()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            layer?.addSublayer(ring)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func set(color: CGColor, size: CGFloat) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.backgroundColor = color
+            ring.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            ring.cornerRadius = size / 2
+            CATransaction.commit()
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            ring.removeAllAnimations()
+            guard window != nil else { return }
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 1
+            grow.toValue = 2.4
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.9
+            fade.toValue = 0
+            let pulse = CAAnimationGroup()
+            pulse.animations = [grow, fade]
+            pulse.duration = 1.4
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            pulse.repeatCount = .infinity
+            pulse.isRemovedOnCompletion = false
+            pulse.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)
+            ring.add(pulse, forKey: "pulse")
+        }
     }
 }
 

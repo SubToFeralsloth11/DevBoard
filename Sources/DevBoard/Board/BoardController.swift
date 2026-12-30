@@ -19,6 +19,10 @@ final class BoardController: NSObject, NSWindowDelegate {
     let panel: BoardPanel
     private let model: AppModel
     private var hideWork: DispatchWorkItem?
+    private var releaseWork: DispatchWorkItem?
+    private var host: NSHostingView<BoardView>?
+    /// Reopening within this time is instant and keeps scroll positions; after it the views are freed.
+    private static let keepAlive: TimeInterval = 15
 
     init(model: AppModel) {
         self.model = model
@@ -38,14 +42,19 @@ final class BoardController: NSObject, NSWindowDelegate {
         panel.worksWhenModal = true
         panel.delegate = self
         panel.onEscape = { [weak self] in self?.escape() }
-        let host = NSHostingView(rootView: BoardView(model: model))
-        host.sizingOptions = []
-        panel.contentView = host
     }
 
     func show() {
         hideWork?.cancel()
+        releaseWork?.cancel()
         position()
+        if host == nil {
+            let view = NSHostingView(rootView: BoardView(model: model))
+            view.sizingOptions = []
+            panel.contentView = view
+            view.layoutSubtreeIfNeeded()   // settle in the hidden state so the drop-in animates
+            host = view
+        }
         panel.orderFrontRegardless()
         panel.makeKey()
         withAnimation(DB.spring) { model.boardShown = true }
@@ -59,6 +68,21 @@ final class BoardController: NSObject, NSWindowDelegate {
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
+
+        let release = DispatchWorkItem { [weak self] in self?.releaseViews() }
+        releaseWork?.cancel()
+        releaseWork = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keepAlive, execute: release)
+    }
+
+    /// A hidden board would otherwise keep its views, charts and glass layers in memory and redraw them
+    /// on every monitor sample. An open clip editor stays: its trim and filters live in the view.
+    private func releaseViews() {
+        guard !model.boardShown, model.editingClip == nil, host != nil else { return }
+        host = nil
+        panel.contentView = NSView()
+        // The views go away with the current autorelease pool, so trim the heap on the next turn.
+        DispatchQueue.main.async { Memory.trim() }
     }
 
     private func escape() {

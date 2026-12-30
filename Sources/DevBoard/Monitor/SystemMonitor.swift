@@ -32,10 +32,17 @@ struct SystemSample: Equatable {
     var pressure: Double { 1 - Double(freePercent) / 100 }
 }
 
-/// Polls cheap kernel counters every 2 s; the per-app scan only runs while the Monitor tab is visible.
+/// What the island's ring shows, in whole percent so it only redraws when the picture changes.
+struct MemoryRing: Equatable {
+    var used = 0
+    var pressure = 0
+}
+
+/// Polls cheap kernel counters every 5 s; the per-app scan only runs while the Monitor tab is visible.
 @MainActor @Observable
 final class SystemMonitor {
     private(set) var sample = SystemSample()
+    private(set) var ring = MemoryRing()
     private(set) var cpuHistory: [Double] = []
     private(set) var memHistory: [Double] = []
     private(set) var netInHistory: [Double] = []
@@ -59,7 +66,7 @@ final class SystemMonitor {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.tick()
-                await self.pause(seconds: self.detailed ? 1 : 3)
+                await self.pause(seconds: self.detailed ? 1 : 5)
             }
         }
     }
@@ -88,6 +95,8 @@ final class SystemMonitor {
             (sampler.sample(), wantApps ? sampler.apps() : nil)
         }.value
         sample = s
+        let newRing = MemoryRing(used: Int((s.memFraction * 100).rounded()), pressure: Int((s.pressure * 100).rounded()))
+        if newRing != ring { ring = newRing }
         push(&cpuHistory, s.cpu)
         push(&memHistory, s.memFraction)
         push(&netInHistory, s.netIn)
@@ -114,6 +123,10 @@ private final class Sampler: @unchecked Sendable {
     private var lastNet: (UInt64, UInt64, Date)?
     private var lastCPU: [pid_t: (UInt64, Date)] = [:]
     private var pathCache: [pid_t: String] = [:]
+    // These ask other processes, so they are refreshed less often than the kernel counters.
+    private var slowRead = Date.distantPast
+    private var slowDisk: UInt64 = 0
+    private var slowBattery: (Int?, Bool) = (nil, false)
     private let timebase: Double = {
         var tb = mach_timebase_info_data_t()
         mach_timebase_info(&tb)
@@ -131,8 +144,13 @@ private final class Sampler: @unchecked Sendable {
         s.freePercent = Int(sysctlInt32("kern.memorystatus_level") ?? 100)
         s.swapUsed = swap()
         (s.netIn, s.netOut) = network()
-        s.diskFree = diskFree()
-        (s.battery, s.charging) = battery()
+        if -slowRead.timeIntervalSinceNow > 30 {
+            slowRead = Date()
+            slowDisk = diskFree()
+            slowBattery = battery()
+        }
+        s.diskFree = slowDisk
+        (s.battery, s.charging) = slowBattery
         s.thermal = ProcessInfo.processInfo.thermalState
         return s
     }

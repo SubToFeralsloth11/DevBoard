@@ -81,12 +81,12 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var games = GameSessions(model: self)
 
     var boardTab: BoardTab = .agents {
-        didSet { monitor.detailed = boardShown && boardTab == .monitor }
+        didSet { updateLiveTabs() }
     }
     /// Drives the board's in/out animation; the controller orders the window.
     var boardShown = false {
         didSet {
-            monitor.detailed = boardShown && boardTab == .monitor
+            updateLiveTabs()
             if boardShown != oldValue { refreshIslandMode() }
         }
     }
@@ -138,6 +138,12 @@ final class AppModel {
                                  subtitle: agent.title.isEmpty ? "Waiting for you" : agent.title,
                                  tint: DB.mint, action: .openAgent(agent.id)))
         }
+    }
+
+    /// Detailed sampling only runs for the tab you are looking at.
+    private func updateLiveTabs() {
+        monitor.detailed = boardShown && boardTab == .monitor
+        activity.publishing = boardShown && boardTab == .activity
     }
 
     // MARK: Island
