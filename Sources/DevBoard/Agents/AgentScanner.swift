@@ -232,7 +232,7 @@ private final class TranscriptWorker: @unchecked Sendable {
                 // Subagents live in a sibling directory named after the session.
                 let dir = e.deletingPathExtension()
                 let subs = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? []
-                for sub in subs where sub.pathExtension == "jsonl" {
+                for sub in subs where Self.isTranscript(sub.path) {
                     let m = (try? sub.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                     if m > cutoff { touched.append(sub.path) }
                 }
@@ -252,10 +252,15 @@ private final class TranscriptWorker: @unchecked Sendable {
         Memory.trim()
     }
 
+    /// omp also keeps a log of file edits, `changes.jsonl`, next to a session's subagents.
+    private static func isTranscript(_ path: String) -> Bool {
+        path.hasSuffix(".jsonl") && !path.hasSuffix("/changes.jsonl")
+    }
+
     private func changed(_ paths: [String]) {
         var snaps: [String: AgentSnapshot] = [:]
         var removed: [String] = []
-        for p in Set(paths) where p.hasSuffix(".jsonl") {
+        for p in Set(paths) where Self.isTranscript(p) {
             if let s = ingest(p) {
                 snaps[s.id] = s
             } else if states[p] == nil, !FileManager.default.fileExists(atPath: p) {
