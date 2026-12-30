@@ -137,7 +137,11 @@ private final class SessionState {
     /// Reading started mid-file, so everything up to the next line break is a cut line.
     var skipLine = false
     var seq = 0
+    /// Fires on every write. FSEvents only reports a file once it is closed, and omp keeps transcripts open.
+    var writes: DispatchSourceFileSystemObject?
+    var readQueued = false
     init(path: String) { snap = AgentSnapshot(id: path) }
+    deinit { writes?.cancel() }
 }
 
 /// Parses transcripts on a private queue. All mutable state is confined to `queue`.
@@ -181,6 +185,8 @@ private final class TranscriptWorker: @unchecked Sendable {
             let live = liveSessions()
             var changed: [AgentSnapshot] = []
             var removed: [String] = []
+            // Sessions resumed after ageing out, which nothing else would report until they are closed.
+            for path in live where states[path] == nil { if let s = ingest(path) { changed.append(s) } }
             let now = Date()
             // A parent waiting on its subagents is still busy: count their activity as its own.
             var childLatest: [String: Date] = [:]
@@ -287,6 +293,7 @@ private final class TranscriptWorker: @unchecked Sendable {
                 st.skipLine = true
             }
             states[path] = st
+            watchWrites(path, st)
         } else {
             readHead(path, into: st)   // title line is rewritten in place
         }
@@ -297,6 +304,37 @@ private final class TranscriptWorker: @unchecked Sendable {
         var readAny = false
         while st.offset < size, autoreleasepool(invoking: { readChunk(h, upTo: size, into: st) }) { readAny = true }
         return readAny ? st.snap : nil
+    }
+
+    private func watchWrites(_ path: String, _ st: SessionState) {
+        let fd = open(path, O_EVTONLY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .delete, .rename], queue: queue)
+        source.setEventHandler { [weak self, weak st, weak source] in
+            guard let self, let st else { return }
+            if let source, !source.data.isDisjoint(with: [.delete, .rename]) {
+                // The path may hold a new file now; follow that one instead.
+                source.cancel()
+                st.writes = nil
+                watchWrites(path, st)
+            }
+            readSoon(path, st)
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        st.writes = source
+        readSoon(path, st)   // anything written before the watch began
+    }
+
+    /// Gathers bursts of writes into one read a second.
+    private func readSoon(_ path: String, _ st: SessionState) {
+        guard !st.readQueued else { return }
+        st.readQueued = true
+        queue.asyncAfter(deadline: .now() + 1) { [weak self, weak st] in
+            guard let self, let st else { return }
+            st.readQueued = false
+            if states[path] === st { changed([path]) }
+        }
     }
 
     /// Reads and parses the next chunk, keeping an unfinished last line for later. False when nothing was read.
